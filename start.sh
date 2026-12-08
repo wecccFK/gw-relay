@@ -1,7 +1,12 @@
 #!/bin/sh
 # Secrets：ADMIN_TOKEN、API_KEY、GEMINI_COOKIE（首次播种）、HF_TOKEN + BACKUP_REPO（数据库备份）
+# AI Studio：AS_API_KEY、AS_ADMIN_PASSWORD、AS_COOKIE（首次播种，有备份时不用）
 GW=${GW_BIN:-/usr/local/bin/gw}
-PORT=${PORT:-7860}
+PUBLIC_PORT=${PORT:-7860}
+PORT=7861   # gw 内部端口；对外由 Caddy 监听 PUBLIC_PORT
+AS_DIR=$HOME/as
+AS_BK=as_auth.b64
+mkdir -p "$AS_DIR"
 DATA=${DATA_DIR:-$HOME/data}
 DB=$DATA/gemini.db
 HFAPI=${HF_ENDPOINT:-https://huggingface.co}
@@ -21,6 +26,26 @@ if [ -n "$HF_TOKEN" ] && [ -n "$BACKUP_REPO" ]; then
   fi
   rm -f "$DATA/bk.b64" "$DATA/restore.db"
 fi
+
+# 1b) AI Studio 账户：优先从备份恢复（保住续期后的登录状态），否则用 AS_COOKIE 播种
+AS_RESTORED=0
+if [ -n "$HF_TOKEN" ] && [ -n "$BACKUP_REPO" ]; then
+  if curl -sfL -H "Authorization: Bearer $HF_TOKEN" "$HFAPI/datasets/$BACKUP_REPO/resolve/main/$AS_BK" -o "$DATA/as.b64" \
+     && base64 -d "$DATA/as.b64" | tar xzf - -C "$AS_DIR" 2>/dev/null && [ -n "$(ls -A "$AS_DIR/auth" 2>/dev/null)" ]; then
+    AS_RESTORED=1; log "已从备份恢复 AI Studio 账户：$(ls "$AS_DIR/auth" | tr '\n' ' ')"
+  fi
+  rm -f "$DATA/as.b64"
+fi
+if [ "$AS_RESTORED" = 0 ] && [ -n "$AS_COOKIE" ]; then
+  (cd "$AS_DIR" && aistudio2api setup --cookie "$AS_COOKIE" 2>&1 | tail -3 | sed 's/^/[start] AS: /')
+fi
+export LISTEN_ADDR=127.0.0.1:2048 PREVIEW_LISTEN_ADDR=127.0.0.1:2050 AUTO_START=true \
+  PROXY_API_KEY="$AS_API_KEY" ADMIN_AUTH_ENABLED=true ADMIN_PASSWORD="${AS_ADMIN_PASSWORD:-$ADMIN_TOKEN}"
+unset AS_COOKIE
+if [ -n "$AS_API_KEY" ]; then
+  ( cd "$AS_DIR"; while true; do aistudio2api >"$DATA/as.log" 2>&1; log "AI Studio 进程退出，5 秒后重启"; sleep 5; done ) &
+fi
+( while true; do PORT=$PUBLIC_PORT caddy run --config /etc/Caddyfile --adapter caddyfile 2>&1 | grep -v '"level":"info"'; log "Caddy 退出，2 秒后重启"; sleep 2; done ) &
 
 # 2) 启动
 set -- --port "$PORT" --db "$DB" --admin-token "$ADMIN_TOKEN" --api-key "$API_KEY"
@@ -49,6 +74,11 @@ backup() {
   gzip -9c "$DATA/snap.db" | base64 -w0 | base64 -w0 > "$DATA/content.txt"; rm -f "$DATA/snap.db"
   jq -nc --rawfile c "$DATA/content.txt" --arg p "$BK_FILE" '{key:"header",value:{summary:"backup"}},{key:"file",value:{content:$c,path:$p,encoding:"base64"}}' > "$DATA/commit.ndjson"
   rm -f "$DATA/content.txt"
+  if [ -d "$AS_DIR/auth" ] && [ -n "$(ls -A "$AS_DIR/auth" 2>/dev/null)" ]; then
+    tar czf - -C "$AS_DIR" --exclude='auth/.leases' auth | base64 -w0 | base64 -w0 > "$DATA/as.txt"
+    jq -nc --rawfile c "$DATA/as.txt" --arg p "$AS_BK" '{key:"file",value:{content:$c,path:$p,encoding:"base64"}}' >> "$DATA/commit.ndjson"
+    rm -f "$DATA/as.txt"
+  fi
   code=$(curl -s -o "$DATA/commit.out" -w '%{http_code}' -X POST -H "Authorization: Bearer $HF_TOKEN" -H 'content-type: application/x-ndjson' \
     --data-binary @"$DATA/commit.ndjson" "$HFAPI/api/datasets/$BACKUP_REPO/commit/main")
   rm -f "$DATA/commit.ndjson"

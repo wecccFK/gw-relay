@@ -1,0 +1,24 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+:{$PORT:7860} {
+	# AI Studio 反代：只放行 API 路径（管理接口一律不对外）
+	@as path /as/v1/* /as/v1beta/*
+	handle @as {
+		uri strip_prefix /as
+		reverse_proxy 127.0.0.1:2048 {
+			flush_interval -1
+		}
+	}
+	handle /as/* {
+		respond "not found" 404
+	}
+	# 其余全部给网页版 Gemini（gemini-web2api-go）
+	handle {
+		reverse_proxy 127.0.0.1:7861 {
+			flush_interval -1
+		}
+	}
+}
