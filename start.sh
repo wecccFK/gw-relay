@@ -39,7 +39,13 @@ fi
 # 有 AS_COOKIE 就导入（备份里的登录掉线时用它重新登录；只认 AS_EMAIL 这个号，别的号一律拒绝）。导入成功后请删掉 AS_COOKIE
 if [ -n "$AS_COOKIE" ]; then
   if [ -n "$AS_EMAIL" ]; then EM="--email $AS_EMAIL --authuser 0"; else EM=""; fi
+  # 同名账户已存在时 setup 会拒绝：先挪开旧的，导入失败再放回
+  OLD="$AS_DIR/auth/$AS_EMAIL"; [ -n "$AS_EMAIL" ] && [ -d "$OLD" ] && rm -rf "$OLD.bak" && mv "$OLD" "$OLD.bak"
   (cd "$AS_DIR" && aistudio2api setup --cookie "$AS_COOKIE" $EM 2>&1 | tail -3 | sed 's/^/[start] AS: /')
+  if [ -d "$OLD.bak" ]; then
+    if [ -f "$OLD/storage-state.json" ]; then rm -rf "$OLD.bak"; log "AS: 已用新 Cookie 重新登录 $AS_EMAIL"
+    else rm -rf "$OLD"; mv "$OLD.bak" "$OLD"; log "AS: 新 Cookie 导入失败，保留原账户"; fi
+  fi
 fi
 export LISTEN_ADDR=127.0.0.1:2048 PREVIEW_LISTEN_ADDR=127.0.0.1:2050 AUTO_START=true \
   PROXY_API_KEY="$AS_API_KEY" ADMIN_AUTH_ENABLED=true ADMIN_PASSWORD="${AS_ADMIN_PASSWORD:-$ADMIN_TOKEN}"
