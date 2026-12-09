@@ -36,8 +36,10 @@ if [ -n "$HF_TOKEN" ] && [ -n "$BACKUP_REPO" ]; then
   fi
   rm -f "$DATA/as.b64"
 fi
-if [ "$AS_RESTORED" = 0 ] && [ -n "$AS_COOKIE" ]; then
-  (cd "$AS_DIR" && aistudio2api setup --cookie "$AS_COOKIE" 2>&1 | tail -3 | sed 's/^/[start] AS: /')
+# 有 AS_COOKIE 就导入（备份里的登录掉线时用它重新登录；只认 AS_EMAIL 这个号，别的号一律拒绝）。导入成功后请删掉 AS_COOKIE
+if [ -n "$AS_COOKIE" ]; then
+  if [ -n "$AS_EMAIL" ]; then EM="--email $AS_EMAIL --authuser 0"; else EM=""; fi
+  (cd "$AS_DIR" && aistudio2api setup --cookie "$AS_COOKIE" $EM 2>&1 | tail -3 | sed 's/^/[start] AS: /')
 fi
 export LISTEN_ADDR=127.0.0.1:2048 PREVIEW_LISTEN_ADDR=127.0.0.1:2050 AUTO_START=true \
   PROXY_API_KEY="$AS_API_KEY" ADMIN_AUTH_ENABLED=true ADMIN_PASSWORD="${AS_ADMIN_PASSWORD:-$ADMIN_TOKEN}"
